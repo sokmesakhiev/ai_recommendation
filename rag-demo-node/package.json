@@ -1,0 +1,25 @@
+{
+  "name": "rag-demo-node",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Step-by-step RAG product recommender: Transformers.js embeddings + LanceDB + Claude",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "step1": "node 01_what_is_an_embedding.js",
+    "step2": "node 02_build_vector_db.js",
+    "step3": "node 03_semantic_search.js",
+    "step4": "node 04_rag_recommend.js",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
+    "@huggingface/transformers": "^4.3.2",
+    "@lancedb/lancedb": "^0.42.1",
+    "apache-arrow": "^21.2.0",
+    "csv-parse": "^6.2.1",
+    "express": "^5.3.0"
+  }
+}

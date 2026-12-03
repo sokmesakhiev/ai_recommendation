@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Product Recommender</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c1f24; --muted:#667085; --line:#e4e7ec; --accent:#4f46e5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#111318; --card:#1a1d24; --text:#e6e8eb; --muted:#9aa3b2; --line:#2b303a; --accent:#8b85ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
+  .layout { display:grid; grid-template-columns: 260px 1fr; min-height:100vh; }
+  aside { background:var(--card); border-right:1px solid var(--line); padding:20px; }
+  main { padding:24px 28px; max-width:1300px; }
+  h1 { margin:0 0 4px; font-size:26px; }
+  h2 { font-size:18px; margin:0 0 12px; }
+  .muted { color:var(--muted); font-size:13px; }
+  label { display:block; margin:16px 0 6px; font-weight:600; font-size:14px; }
+  select, input[type=text] { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font:inherit; }
+  input[type=range] { width:100%; }
+  form.search { display:flex; gap:8px; margin:20px 0 8px; }
+  form.search input { flex:1; padding:12px 14px; font-size:16px; }
+  button { padding:0 22px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .try a { color:var(--accent); cursor:pointer; text-decoration:none; margin-right:10px; }
+  .cols { display:grid; grid-template-columns: 3fr 2fr; gap:24px; margin-top:24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:12px; }
+  .stats { display:flex; gap:24px; margin-top:8px; }
+  .stats div span { display:block; font-size:12px; color:var(--muted); }
+  .stats div b { font-size:18px; }
+  details { margin-top:8px; font-size:13px; color:var(--muted); }
+  pre { white-space:pre-wrap; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:10px; font-size:12px; }
+  .rec { white-space:pre-wrap; }
+  .note { padding:12px 14px; border-radius:8px; background:var(--bg); border:1px solid var(--line); }
+  .error { border-color:#e5484d; color:#e5484d; }
+  @media (max-width: 860px) { .layout, .cols { grid-template-columns: 1fr; } aside { border-right:0; border-bottom:1px solid var(--line); } }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <h2>Filters</h2>
+    <div class="muted">Exact rules on metadata. These are not embedded.</div>
+    <label>Max price: <span id="priceLabel">Any</span></label>
+    <input type="range" id="maxPrice" min="5" max="2500" step="5" value="2500">
+    <label for="category">Category</label>
+    <select id="category"><option value="">Any</option></select>
+    <label><input type="checkbox" id="inStock" checked> In stock only</label>
+    <label>Products to retrieve: <span id="nLabel">8</span></label>
+    <input type="range" id="n" min="3" max="20" value="8">
+    <label><input type="checkbox" id="useClaude" checked> Ask Claude for a recommendation</label>
+  </aside>
+
+  <main>
+    <h1>🛍️ Product Recommender</h1>
+    <div class="muted">Semantic search with embeddings + LanceDB, then Claude explains the best picks (RAG).</div>
+
+    <form class="search" id="form">
+      <input type="text" id="query" placeholder="e.g. something to keep my coffee hot on a hike" autofocus>
+      <button id="go">Search</button>
+    </form>
+    <div class="try muted">Try:
+      <a>gift for a kid who likes robots</a><a>my dog has sore joints</a><a>stay dry on rainy commutes</a><a>my back hurts after long workdays</a>
+    </div>
+
+    <div id="results"></div>
+  </main>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+// Just enough Markdown for Claude's answer: headings and **bold**.
+const md = (s) => esc(s).replace(/^#{1,6} (.*)$/gm, "<b>$1</b>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+
+fetch("/api/categories").then((r) => r.json()).then((cats) => {
+  for (const c of cats) $("category").add(new Option(c, c));
+});
+$("maxPrice").oninput = () => { $("priceLabel").textContent = $("maxPrice").value == 2500 ? "Any" : "$" + $("maxPrice").value; };
+$("n").oninput = () => { $("nLabel").textContent = $("n").value; };
+document.querySelectorAll(".try a").forEach((a) => a.onclick = () => { $("query").value = a.textContent; $("form").requestSubmit(); });
+
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const query = $("query").value.trim();
+  if (!query) return;
+  $("go").disabled = true;
+  $("results").innerHTML = `<p class="muted">Searching${$("useClaude").checked ? " and asking Claude" : ""}...</p>`;
+  try {
+    const res = await fetch("/api/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query, maxPrice: Number($("maxPrice").value), category: $("category").value,
+        inStock: $("inStock").checked, n: Number($("n").value), useClaude: $("useClaude").checked,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    render(data);
+  } catch (err) {
+    $("results").innerHTML = `<p class="note error">${esc(err.message)}</p>`;
+  } finally {
+    $("go").disabled = false;
+  }
+};
+
+function render({ hits, where, prompt, recommendation, claudeError }) {
+  if (!hits.length) {
+    $("results").innerHTML = `<p class="note">No products match those filters. Try loosening them.</p>`;
+    return;
+  }
+  const cards = hits.map((h) => `
+    <div class="card">
+      <b>${esc(h.name)}</b><br><span class="muted">${esc(h.subcategory)} · ${esc(h.brand)}</span>
+      <div class="stats">
+        <div><span>Price</span><b>$${h.price.toFixed(2)}</b></div>
+        <div><span>Rating</span><b>${h.rating}★</b></div>
+        <div title="Cosine similarity between your query vector and this product's vector. 1.0 = same meaning."><span>Similarity</span><b>${h.similarity.toFixed(2)}</b></div>
+      </div>
+      <details><summary>Text that was embedded</summary>${esc(h.text)}</details>
+    </div>`).join("");
+
+  let rec;
+  if (recommendation) rec = `<div class="card rec">${md(recommendation)}</div>`;
+  else if (claudeError) rec = `<p class="note error">Claude request failed: ${esc(claudeError)}</p>`;
+  else rec = `<p class="note">Tick "Ask Claude" in the sidebar to see the Generate step.</p>`;
+
+  $("results").innerHTML = `
+    <div class="cols">
+      <section><h2>Top ${hits.length} matches by meaning</h2>${cards}</section>
+      <section>
+        <h2>Claude's recommendation</h2>${rec}
+        <details><summary>See the exact prompt sent to Claude (the "Augment" step)</summary><pre>${esc(prompt)}</pre></details>
+        ${where ? `<p class="muted">Metadata filter sent to LanceDB: <code>${esc(where)}</code></p>` : ""}
+      </section>
+    </div>`;
+}
+</script>
+</body>
+</html>
